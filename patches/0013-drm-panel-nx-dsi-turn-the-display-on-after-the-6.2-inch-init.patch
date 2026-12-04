@@ -1,0 +1,63 @@
+From: phone-bench <phone-bench@localhost>
+Subject: [PATCH] drm/panel: nx-dsi: turn the display on after the 6.2" init
+
+The init sequences of the InnoLux P062CCA-AZ1 and AUO A062TAN01, the
+6.2" LCDs of most Erista consoles, end after the power control write
+and never send SET_DISPLAY_ON. At boot nobody notices: the panel still
+runs from the bootloader. After the first DPMS off the driver powers
+it down, and on the way back up it leaves sleep mode but stays blank,
+so the screen stays black until a reboot. hekate sends DISPLAY_ON after
+every panel's sequence; do the same.
+
+hekate also sends ENTER_SLEEP_MODE before it cuts the panel's power,
+for every panel; the InnoLux one had no suspend sequence at all.
+---
+ drivers/gpu/drm/panel/panel-nx-dsi.c | 20 ++++++++++++++++++++
+ 1 file changed, 20 insertions(+)
+
+diff --git a/drivers/gpu/drm/panel/panel-nx-dsi.c b/drivers/gpu/drm/panel/panel-nx-dsi.c
+index 44fc8f948..1f3484551 100644
+--- a/drivers/gpu/drm/panel/panel-nx-dsi.c
++++ b/drivers/gpu/drm/panel/panel-nx-dsi.c
+@@ -252,6 +252,11 @@ struct init_cmd init_cmds_PANEL_AUO_A062TAN01[] = {
+ 		5,
+ 	},
+ 	{ MIPI_DCS_PRIV_SET_POWER_CONTROL, 6, { 0x48, 0x11, 0x71, 0x09, 0x32, 0x14 } },
++	{ MIPI_DCS_SET_DISPLAY_ON, 0, { 0x00 } },
++	{
++		0xFF,
++		20,
++	},
+ 	{ MIPI_DCS_NOP, -1, { 0x00 } },
+ };
+ 
+@@ -307,7 +312,20 @@ struct init_cmd init_cmds_PANEL_INL_P062CCA_AZ1[] = {
+ 		5,
+ 	},
+ 	{ MIPI_DCS_PRIV_SET_POWER_CONTROL, 6, { 0x48, 0x15, 0x75, 0x09, 0x32, 0x14 } },
++	{ MIPI_DCS_SET_DISPLAY_ON, 0, { 0x00 } },
++	{
++		0xFF,
++		20,
++	},
++	{ MIPI_DCS_NOP, -1, { 0x00 } },
++};
+ 
++struct init_cmd suspend_cmds_PANEL_INL_P062CCA_AZ1[] = {
++	{ MIPI_DCS_ENTER_SLEEP_MODE, 0, { 0x00 } },
++	{
++		0xFF,
++		50,
++	},
+ 	{ MIPI_DCS_NOP, -1, { 0x00 } },
+ };
+ 
+@@ -465,6 +483,8 @@ static void nx_panel_detect(struct nx_panel *nx)
+ 		nx->suspend_cmds = suspend_cmds_PANEL_SAM_AMS699VC01;
+ 		break;
+ 	case PANEL_INL_P062CCA_AZ1:
++		nx->suspend_cmds = suspend_cmds_PANEL_INL_P062CCA_AZ1;
++		break;
+ 	default:
+ 		dev_info(&nx->dsi->dev, "using default suspend sequence\n");
+ 		break;

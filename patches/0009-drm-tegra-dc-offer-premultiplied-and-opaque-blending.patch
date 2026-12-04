@@ -1,0 +1,107 @@
+From: phone-bench <phone-bench@localhost>
+Subject: [PATCH] drm/tegra: dc: offer premultiplied and opaque blending
+
+Every window plane exposes only the "Coverage" pixel blend mode, although
+the window blender of Tegra124 and later (the non-legacy path) has the
+factors for the other two: the destination term 1 - K1 * alpha is the
+same for coverage and premultiplied alpha, and premultiplied sources just
+take K1 instead of K1 * alpha.
+
+Compositors depend on it: Weston's DRM backend sees a coverage-only
+primary plane, asks its GL renderer for straight-alpha output, and on
+GPUs without framebuffer fetch (nouveau on the Tegra X1) refuses to
+enable the output ("in-shader blending required but not supported").
+
+Offer Pre-multiplied and None on the primary and overlay windows of SoCs
+without legacy blending, and program the source and destination factors
+from the plane state. With Pre-multiplied present it becomes the default,
+as DRM documents for planes that support it; legacy SoCs keep Coverage.
+
+---
+diff --git a/drivers/gpu/drm/tegra/dc.c b/drivers/gpu/drm/tegra/dc.c
+index 920bc5d91..ed7057340 100644
+--- a/drivers/gpu/drm/tegra/dc.c
++++ b/drivers/gpu/drm/tegra/dc.c
+@@ -394,16 +394,32 @@ static void tegra_plane_setup_blending_legacy(struct tegra_plane *plane)
+ static void tegra_plane_setup_blending(struct tegra_plane *plane,
+ 				       const struct tegra_dc_window *window)
+ {
+-	u32 value;
++	u32 value, color;
+ 
+-	value = BLEND_FACTOR_DST_ALPHA_ZERO | BLEND_FACTOR_SRC_ALPHA_K2 |
+-		BLEND_FACTOR_DST_COLOR_NEG_K1_TIMES_SRC |
+-		BLEND_FACTOR_SRC_COLOR_K1_TIMES_SRC;
+-	tegra_plane_writel(plane, value, DC_WIN_BLEND_MATCH_SELECT);
++	/*
++	 * K1 is the plane alpha (fixed at 255). Coverage scales the source by
++	 * its own alpha; premultiplied sources already are, so they take K1
++	 * alone. The destination keeps 1 - K1 * alpha in both modes, and "None"
++	 * ignores the pixel alpha altogether.
++	 */
++	switch (window->blend_mode) {
++	case DRM_MODE_BLEND_PIXEL_NONE:
++		color = BLEND_FACTOR_DST_COLOR_NEG_K1 | BLEND_FACTOR_SRC_COLOR_K1;
++		break;
++
++	case DRM_MODE_BLEND_PREMULTI:
++		color = BLEND_FACTOR_DST_COLOR_NEG_K1_TIMES_SRC |
++			BLEND_FACTOR_SRC_COLOR_K1;
++		break;
+ 
+-	value = BLEND_FACTOR_DST_ALPHA_ZERO | BLEND_FACTOR_SRC_ALPHA_K2 |
+-		BLEND_FACTOR_DST_COLOR_NEG_K1_TIMES_SRC |
+-		BLEND_FACTOR_SRC_COLOR_K1_TIMES_SRC;
++	default:
++		color = BLEND_FACTOR_DST_COLOR_NEG_K1_TIMES_SRC |
++			BLEND_FACTOR_SRC_COLOR_K1_TIMES_SRC;
++		break;
++	}
++
++	value = BLEND_FACTOR_DST_ALPHA_ZERO | BLEND_FACTOR_SRC_ALPHA_K2 | color;
++	tegra_plane_writel(plane, value, DC_WIN_BLEND_MATCH_SELECT);
+ 	tegra_plane_writel(plane, value, DC_WIN_BLEND_NOMATCH_SELECT);
+ 
+ 	value = K2(255) | K1(255) | WINDOW_LAYER_DEPTH(255 - window->zpos);
+@@ -856,6 +872,7 @@ static void tegra_plane_atomic_update(struct drm_plane *plane,
+ 
+ 	/* copy from state */
+ 	window.zpos = new_state->normalized_zpos;
++	window.blend_mode = new_state->pixel_blend_mode;
+ 	window.tiling = tegra_plane_state->tiling;
+ 	window.format = tegra_plane_state->format;
+ 	window.swap = tegra_plane_state->swap;
+@@ -940,6 +957,10 @@ static struct drm_plane *tegra_primary_plane_create(struct drm_device *drm,
+ 	}
+ 
+ 	drm_plane_helper_add(&plane->base, &tegra_plane_helper_funcs);
++	if (!dc->soc->has_legacy_blending)
++		blend_caps |= BIT(DRM_MODE_BLEND_PREMULTI) |
++			      BIT(DRM_MODE_BLEND_PIXEL_NONE);
++
+ 	drm_plane_create_blend_mode_property(&plane->base, blend_caps);
+ 	drm_plane_create_zpos_property(&plane->base, plane->index, 0, 255);
+ 
+@@ -1399,6 +1420,10 @@ static struct drm_plane *tegra_dc_overlay_plane_create(struct drm_device *drm,
+ 	}
+ 
+ 	drm_plane_helper_add(&plane->base, &tegra_plane_helper_funcs);
++	if (!dc->soc->has_legacy_blending)
++		blend_caps |= BIT(DRM_MODE_BLEND_PREMULTI) |
++			      BIT(DRM_MODE_BLEND_PIXEL_NONE);
++
+ 	drm_plane_create_blend_mode_property(&plane->base, blend_caps);
+ 	drm_plane_create_zpos_property(&plane->base, plane->index, 0, 255);
+ 
+diff --git a/drivers/gpu/drm/tegra/dc.h b/drivers/gpu/drm/tegra/dc.h
+index 5f1bae69c..5d35d1c6d 100644
+--- a/drivers/gpu/drm/tegra/dc.h
++++ b/drivers/gpu/drm/tegra/dc.h
+@@ -156,6 +156,7 @@ struct tegra_dc_window {
+ 	unsigned int stride[2];
+ 	unsigned long base[3];
+ 	unsigned int zpos;
++	unsigned int blend_mode;
+ 	bool reflect_x;
+ 	bool reflect_y;
+ 

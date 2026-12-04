@@ -1,0 +1,64 @@
+From: phone-bench <phone-bench@localhost>
+Subject: [PATCH] drm/tegra: dsi: clear the host trigger after a reply
+
+On the Nintendo Switch (Tegra210) the host trigger stays set after a
+packet with a bus turnaround, although the reply already sits in the RX
+FIFO. tegra_dsi_transmit() then times out, the read fails with -ETIMEDOUT,
+and the stale trigger stalls every later packet, even across a runtime
+power cycle of the controller. hekate clears DSI_TRIGGER by hand once the
+RX FIFO holds data; do the same, and drop a stale trigger before a new
+host transfer.
+
+---
+diff --git a/drivers/gpu/drm/tegra/dsi.c b/drivers/gpu/drm/tegra/dsi.c
+index e7a2d40fe..1bd55b1e5 100644
+--- a/drivers/gpu/drm/tegra/dsi.c
++++ b/drivers/gpu/drm/tegra/dsi.c
+@@ -1485,7 +1485,8 @@ static ssize_t tegra_dsi_read_response(struct tegra_dsi *dsi,
+ 	return size;
+ }
+ 
+-static int tegra_dsi_transmit(struct tegra_dsi *dsi, unsigned long timeout)
++static int tegra_dsi_transmit(struct tegra_dsi *dsi, unsigned long timeout,
++			      bool response)
+ {
+ 	tegra_dsi_writel(dsi, DSI_TRIGGER_HOST, DSI_TRIGGER);
+ 
+@@ -1496,6 +1497,16 @@ static int tegra_dsi_transmit(struct tegra_dsi *dsi, unsigned long timeout)
+ 		if ((value & DSI_TRIGGER_HOST) == 0)
+ 			return 0;
+ 
++		/*
++		 * Tegra210 keeps the host trigger set after a packet with a
++		 * bus turnaround even though the reply is already in the RX
++		 * FIFO. Clear it by hand, or every later packet stalls.
++		 */
++		if (response && (tegra_dsi_readl(dsi, DSI_STATUS) & 0x1f)) {
++			tegra_dsi_writel(dsi, 0, DSI_TRIGGER);
++			return 0;
++		}
++
+ 		usleep_range(1000, 2000);
+ 	}
+ 
+@@ -1611,6 +1622,10 @@ static ssize_t tegra_dsi_host_transfer(struct mipi_dsi_host *host,
+ 		usleep_range(1000, 2000);
+ 	}
+ 
++	/* A trigger left over from a stalled packet survives a power cycle. */
++	if (tegra_dsi_readl(dsi, DSI_TRIGGER))
++		tegra_dsi_writel(dsi, 0, DSI_TRIGGER);
++
+ 	tegra_dsi_writel(dsi, DSI_HOST_CONTROL_FIFO_RESET, DSI_HOST_CONTROL);
+ 	usleep_range(10, 20);
+ 
+@@ -1664,7 +1679,8 @@ static ssize_t tegra_dsi_host_transfer(struct mipi_dsi_host *host,
+ 	if (dsi_quirks & 4)
+ 		tegra_dsi_dump(dsi, "before transmit");
+ 
+-	err = tegra_dsi_transmit(dsi, 250);
++	err = tegra_dsi_transmit(dsi, 250, (msg->flags & MIPI_DSI_MSG_REQ_ACK) ||
++				 (msg->rx_buf && msg->rx_len > 0));
+ 	if (err < 0) {
+ 		if (dsi_dumps) {
+ 			dsi_dumps--;

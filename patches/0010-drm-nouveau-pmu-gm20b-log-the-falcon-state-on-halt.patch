@@ -1,0 +1,62 @@
+From: phone-bench <phone-bench@localhost>
+Subject: [PATCH] drm/nouveau: pmu/gm20b: log the falcon state on HALT
+
+Not for upstream. About one cold boot in five on the Switch, the PMU
+raises HALT right after probe, never sends its init message, and GR init
+times out a minute later. Log the falcon registers when the RTOS starts
+and when it halts, with its PC trace.
+---
+ .../gpu/drm/nouveau/nvkm/subdev/pmu/gm20b.c   | 31 ++++++++++++++++++-
+ 1 file changed, 30 insertions(+), 1 deletion(-)
+
+diff --git a/drivers/gpu/drm/nouveau/nvkm/subdev/pmu/gm20b.c b/drivers/gpu/drm/nouveau/nvkm/subdev/pmu/gm20b.c
+index 2ed04da36..700dc847b 100644
+--- a/drivers/gpu/drm/nouveau/nvkm/subdev/pmu/gm20b.c
++++ b/drivers/gpu/drm/nouveau/nvkm/subdev/pmu/gm20b.c
+@@ -226,16 +226,45 @@ gm20b_pmu_init(struct nvkm_pmu *pmu)
+ 	pmu->initmsg_received = false;
+ 
+ 	nvkm_falcon_pio_wr(falcon, (u8 *)&args, 0, 0, DMEM, addr_args, sizeof(args), 0, false);
++	nvkm_warn(&pmu->subdev, "starting RTOS: cpuctl %08x mbox %08x %08x irqstat %08x irqmask %08x\n",
++		  nvkm_falcon_rd32(falcon, 0x100), nvkm_falcon_rd32(falcon, 0x040),
++		  nvkm_falcon_rd32(falcon, 0x044), nvkm_falcon_rd32(falcon, 0x008),
++		  nvkm_falcon_rd32(falcon, 0x018));
+ 	nvkm_falcon_start(falcon);
+ 	return 0;
+ }
+ 
++/*
++ * Not for upstream. About one cold boot in five, the PMU raises HALT right
++ * after probe, never sends its init message, and GR init times out a minute
++ * later. Record what the falcon says when it halts.
++ */
++static void
++gm20b_pmu_intr(struct nvkm_pmu *pmu)
++{
++	struct nvkm_falcon *falcon = &pmu->falcon;
++	u32 disp = nvkm_falcon_rd32(falcon, 0x01c);
++	u32 intr = nvkm_falcon_rd32(falcon, 0x008) & disp & ~(disp >> 16);
++
++	if (intr & 0x00000010) {
++		nvkm_error(&pmu->subdev,
++			   "halt: cpuctl %08x mbox %08x %08x os %08x exterr %08x at %08x initmsg %d\n",
++			   nvkm_falcon_rd32(falcon, 0x100), nvkm_falcon_rd32(falcon, 0x040),
++			   nvkm_falcon_rd32(falcon, 0x044), nvkm_falcon_rd32(falcon, 0x080),
++			   nvkm_falcon_rd32(falcon, 0x16c), nvkm_falcon_rd32(falcon, 0x168),
++			   pmu->initmsg_received);
++		gm200_flcn_tracepc(falcon);
++	}
++
++	gt215_pmu_intr(pmu);
++}
++
+ const struct nvkm_pmu_func
+ gm20b_pmu = {
+ 	.flcn = &gm200_pmu_flcn,
+ 	.init = gm20b_pmu_init,
+ 	.fini = gm20b_pmu_fini,
+-	.intr = gt215_pmu_intr,
++	.intr = gm20b_pmu_intr,
+ 	.recv = gm20b_pmu_recv,
+ 	.initmsg = gm20b_pmu_initmsg,
+ 	.reset = gf100_pmu_reset,

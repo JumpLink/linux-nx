@@ -1,0 +1,53 @@
+From: phone-bench <phone-bench@localhost>
+Subject: [PATCH] drm/tegra: dsi: stop the DC stream before the panel commands
+
+When the encoder does not take over the bootloader's display,
+tegra_dsi_encoder_enable() powers the DSI link down and sends the panel
+init commands through the host FIFO. The display controller still has
+DSI_ENABLE set in DC_DISP_DISP_WIN_OPTIONS from the bootloader, so it
+keeps pushing pixels into DSI. The status shows an overflow, the host
+trigger never clears, and every command times out (-110). On the
+Nintendo Switch the panel then stays dark with the backlight on.
+
+Clearing DSI_ENABLE, committing it, and resetting the DSI block before
+the first command lets a hand-written NOP complete on the same hardware;
+with DSI_ENABLE still set the identical sequence hangs.
+
+Clear DSI_ENABLE and wait one frame before the panel is prepared. The
+function sets it again once the panel is up.
+
+---
+diff --git a/drivers/gpu/drm/tegra/dsi.c b/drivers/gpu/drm/tegra/dsi.c
+index 8c4312062..e95b0718c 100644
+--- a/drivers/gpu/drm/tegra/dsi.c
++++ b/drivers/gpu/drm/tegra/dsi.c
+@@ -1049,6 +1049,29 @@ static void tegra_dsi_encoder_enable(struct drm_encoder *encoder)
+ 		return;
+ 	}
+ 
++	dev_dbg(dsi->dev, "enable: win options %08x, power %08x, control %08x, status %08x, trigger %08x\n",
++		tegra_dc_readl(dc, DC_DISP_DISP_WIN_OPTIONS),
++		tegra_dsi_readl(dsi, DSI_POWER_CONTROL),
++		tegra_dsi_readl(dsi, DSI_CONTROL),
++		tegra_dsi_readl(dsi, DSI_STATUS),
++		tegra_dsi_readl(dsi, DSI_TRIGGER));
++
++	/*
++	 * A display the bootloader left running keeps the display controller
++	 * streaming pixels into DSI. The host FIFO then never drains, so every
++	 * panel command below times out. Stop the stream and wait one frame
++	 * for the controller to latch it before touching the panel.
++	 */
++	value = tegra_dc_readl(dc, DC_DISP_DISP_WIN_OPTIONS);
++
++	if (value & DSI_ENABLE) {
++		tegra_dc_writel(dc, value & ~DSI_ENABLE, DC_DISP_DISP_WIN_OPTIONS);
++		tegra_dc_commit(dc);
++		msleep(20);
++		tegra_dsi_video_disable(dsi);
++		tegra_dsi_soft_reset(dsi);
++	}
++
+ 	/* If the bootloader enabled DSI it needs to be disabled
+ 	 * in order for the panel initialization commands to be
+ 	 * properly sent.

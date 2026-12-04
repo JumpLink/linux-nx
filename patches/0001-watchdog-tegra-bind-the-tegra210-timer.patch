@@ -1,0 +1,25 @@
+diff --git a/drivers/watchdog/tegra_wdt.c b/drivers/watchdog/tegra_wdt.c
+index 6b3f65c4d..01853d90a 100644
+--- a/drivers/watchdog/tegra_wdt.c
++++ b/drivers/watchdog/tegra_wdt.c
+@@ -218,6 +218,12 @@ static int tegra_wdt_probe(struct platform_device *pdev)
+ 
+ 	watchdog_set_nowayout(wdd, nowayout);
+ 
++	/*
++	 * A warm reboot through r2p (Nintendo Switch) hands the CPU to the
++	 * bootloader without a chip reset, so a running counter would reset
++	 * the board in the boot menu.
++	 */
++	watchdog_stop_on_reboot(wdd);
+ 	watchdog_stop_on_unregister(wdd);
+ 	ret = devm_watchdog_register_device(dev, wdd);
+ 	if (ret)
+@@ -253,6 +259,7 @@ static int tegra_wdt_resume(struct device *dev)
+ 
+ static const struct of_device_id tegra_wdt_of_match[] = {
+ 	{ .compatible = "nvidia,tegra30-timer", },
++	{ .compatible = "nvidia,tegra210-timer", },
+ 	{ },
+ };
+ MODULE_DEVICE_TABLE(of, tegra_wdt_of_match);

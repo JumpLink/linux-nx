@@ -1,0 +1,29 @@
+From: phone-bench <phone-bench@localhost>
+Subject: [PATCH] soc/tegra: pmc: skip the panic magic when RCM is armed
+
+hekate reads KERNEL_PANIC_MAGIC from PMC_SCRATCH37, shows an L4T kernel
+panic screen and waits for a key. With the RCM bit in PMC_SCRATCH0 set,
+the console reboots into RCM and the host picks the next boot, so that
+prompt only stops an unattended test loop. Skip the write in that case.
+
+---
+diff --git a/drivers/soc/tegra/pmc.c b/drivers/soc/tegra/pmc.c
+index 7d752f9f1..07f13a190 100644
+--- a/drivers/soc/tegra/pmc.c
++++ b/drivers/soc/tegra/pmc.c
+@@ -1268,6 +1268,15 @@ static int tegra_pmc_panic_handler(struct notifier_block *this,
+ {
+ 	struct tegra_pmc *pmc = container_of(this, struct tegra_pmc, panic_notifier);
+ 
++	/*
++	 * With the RCM bit armed the next boot stops in RCM, where the host
++	 * chooses what runs. The magic would make hekate wait for a key press
++	 * after that, so leave it out; the panic log stays in ramoops.
++	 */
++	if (tegra_pmc_scratch_readl(pmc, pmc->soc->regs->scratch0) &
++	    PMC_SCRATCH0_MODE_RCM)
++		return NOTIFY_DONE;
++
+ 	tegra_pmc_writel(pmc, KERNEL_PANIC_MAGIC, PMC_SCRATCH37);
+ 	return NOTIFY_DONE;
+ }

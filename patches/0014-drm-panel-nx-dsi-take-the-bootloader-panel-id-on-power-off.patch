@@ -1,0 +1,80 @@
+From: phone-bench <phone-bench@localhost>
+Subject: [PATCH] drm/panel: nx-dsi: take the bootloader's panel ID on power-off
+
+A panel the bootloader left on has no init sequence chosen yet, so the
+first unprepare asks it for its ID. By then the DC streams video, and
+the reply is garbage: an InnoLux P062CCA-AZ1 (0f20) answered 00 87 0f,
+got no suspend sequence and lost its power without ENTER_SLEEP_MODE.
+hekate stores the ID it decoded in PMC SECURE_SCRATCH113, the register
+the device tree's nintendo,panel-id points at; use it on that path and
+fall back to the read when it is zero.
+---
+ drivers/gpu/drm/panel/panel-nx-dsi.c | 33 ++++++++++++++++++++++-----------
+ 1 file changed, 22 insertions(+), 11 deletions(-)
+
+diff --git a/drivers/gpu/drm/panel/panel-nx-dsi.c b/drivers/gpu/drm/panel/panel-nx-dsi.c
+index 1f3484551..58bebd3bf 100644
+--- a/drivers/gpu/drm/panel/panel-nx-dsi.c
++++ b/drivers/gpu/drm/panel/panel-nx-dsi.c
+@@ -406,23 +406,34 @@ static u16 nx_dcs_brightness(struct backlight_device *bl)
+ 	       (DCS_SM_BRIGHTNESS_MAX / DCS_SM_DUTY_MAX);
+ }
+ 
+-static void nx_panel_detect(struct nx_panel *nx)
++static u16 nx_panel_bootloader_id(struct device *dev);
++
++/*
++ * known_id: an ID read before, or 0 to ask the panel. Reading it while the
++ * video stream runs returns garbage, so the power-off path of a panel the
++ * bootloader left on takes the bootloader's ID instead.
++ */
++static void nx_panel_detect(struct nx_panel *nx, u16 known_id)
+ {
+ 	u8 id[3] = { 0 };
+ 	int ret;
+ 	nx->init_cmds = NULL;
+ 	nx->suspend_cmds = NULL;
+ 
+-	nx->display_id = 0;
++	nx->display_id = known_id;
+ 
+-	ret = mipi_dsi_dcs_read(nx->dsi, MIPI_DCS_GET_DISPLAY_ID,
+-				id, sizeof(id));
+-	if (ret < 0) {
+-		dev_err(&nx->dsi->dev, "failed to read panel ID: %d\n", ret);
++	if (known_id) {
++		dev_info(&nx->dsi->dev, "bootloader panel ID %04x\n", known_id);
+ 	} else {
+-		nx->display_id = (id[2] << 8) | id[0];
+-		dev_info_once(&nx->dsi->dev, "display ID[%d]: %02x %02x %02x\n",
+-			      ret, id[0], id[1], id[2]);
++		ret = mipi_dsi_dcs_read(nx->dsi, MIPI_DCS_GET_DISPLAY_ID,
++					id, sizeof(id));
++		if (ret < 0) {
++			dev_err(&nx->dsi->dev, "failed to read panel ID: %d\n", ret);
++		} else {
++			nx->display_id = (id[2] << 8) | id[0];
++			dev_info_once(&nx->dsi->dev, "display ID[%d]: %02x %02x %02x\n",
++				      ret, id[0], id[1], id[2]);
++		}
+ 	}
+ 
+ 	if ((nx->display_id & 0xFF) == PANEL_JDI_XXX062M)
+@@ -542,7 +553,7 @@ static int nx_panel_init(struct nx_panel *nx)
+ 		return ret;
+ 	}
+ 
+-	nx_panel_detect(nx);
++	nx_panel_detect(nx, 0);
+ 
+ 	ret = nx_mipi_dsi_dcs_cmds(nx->init_cmds, nx);
+ 	if (ret < 0)
+@@ -638,7 +649,7 @@ static int nx_panel_unprepare(struct drm_panel *panel)
+ 		return 0;
+ 
+ 	if (!nx->init_cmds)
+-		nx_panel_detect(nx);
++		nx_panel_detect(nx, nx_panel_bootloader_id(&nx->dsi->dev));
+ 
+ 	nx->dsi->mode_flags &= ~MIPI_DSI_MODE_LPM;
+ 

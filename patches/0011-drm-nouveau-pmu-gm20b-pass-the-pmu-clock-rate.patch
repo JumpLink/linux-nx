@@ -1,0 +1,45 @@
+From: phone-bench <phone-bench@localhost>
+Subject: [PATCH] drm/nouveau: pmu/gm20b: pass the PMU clock rate to the RTOS
+
+NVIDIA's nvgpu hands the GM20B PMU RTOS the rate of its clock in the
+command-line arguments; nouveau leaves freq_hz at zero. The Tegra glue
+already sets the "pwr" clock to 204 MHz, so pass its rate. A candidate
+for the intermittent PMU HALT right after probe on the Switch.
+---
+ drivers/gpu/drm/nouveau/nvkm/subdev/pmu/gm20b.c | 9 +++++++++
+ 1 file changed, 9 insertions(+)
+
+diff --git a/drivers/gpu/drm/nouveau/nvkm/subdev/pmu/gm20b.c b/drivers/gpu/drm/nouveau/nvkm/subdev/pmu/gm20b.c
+index 9b7553cb7..c6f5f08c9 100644
+--- a/drivers/gpu/drm/nouveau/nvkm/subdev/pmu/gm20b.c
++++ b/drivers/gpu/drm/nouveau/nvkm/subdev/pmu/gm20b.c
+@@ -22,6 +22,7 @@
+ #include "priv.h"
+ 
+ #include <core/memory.h>
++#include <core/tegra.h>
+ #include <subdev/acr.h>
+ 
+ #include <nvfw/flcn.h>
+@@ -214,6 +215,7 @@ gm20b_pmu_fini(struct nvkm_pmu *pmu)
+ static int
+ gm20b_pmu_init(struct nvkm_pmu *pmu)
+ {
++	struct nvkm_device *device = pmu->subdev.device;
+ 	struct nvkm_falcon *falcon = &pmu->falcon;
+ 	struct nv_pmu_args args = { .secure_mode = true };
+ 	u32 addr_args = falcon->data.limit - sizeof(args);
+@@ -223,6 +225,13 @@ gm20b_pmu_init(struct nvkm_pmu *pmu)
+ 	if (ret)
+ 		return ret;
+ 
++	/*
++	 * NVIDIA's nvgpu passes the RTOS the rate of the PMU clock, which the
++	 * Tegra glue sets to 204 MHz; nouveau left it at zero.
++	 */
++	if (device->func->tegra)
++		args.freq_hz = clk_get_rate(device->func->tegra(device)->clk_pwr);
++
+ 	pmu->initmsg_received = false;
+ 
+ 	nvkm_falcon_pio_wr(falcon, (u8 *)&args, 0, 0, DMEM, addr_args, sizeof(args), 0, false);

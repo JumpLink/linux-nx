@@ -1,0 +1,25 @@
+From: phone-bench <phone-bench@localhost>
+Subject: [PATCH] arm64: dts: tegra210-odin: leave the Joy-Con detect lines free
+
+The board's boot-default-input hog claims GPIO E6 and H6, the rails'
+Joy-Con detect lines. joycon-serdev asks for the same lines as
+detect-gpios, gets -EBUSY and never binds, so neither attached Joy-Con
+works on Erista. The driver configures them as inputs itself. Mariko's
+odin hogs neither; Lite (vali) disables both rail nodes.
+---
+ arch/arm64/boot/dts/nvidia/tegra210-odin.dts | 2 --
+ 1 file changed, 2 deletions(-)
+
+diff --git a/arch/arm64/boot/dts/nvidia/tegra210-odin.dts b/arch/arm64/boot/dts/nvidia/tegra210-odin.dts
+index 58fe71cd1..77cde4197 100644
+--- a/arch/arm64/boot/dts/nvidia/tegra210-odin.dts
++++ b/arch/arm64/boot/dts/nvidia/tegra210-odin.dts
+@@ -79,8 +79,6 @@ boot-default-input {
+ 			gpio-hog;
+ 			input;
+ 			gpios = <
+-				TEGRA_GPIO(E, 6) GPIO_ACTIVE_LOW /* Joycon (L) Wake Detect */
+-				TEGRA_GPIO(H, 6) GPIO_ACTIVE_LOW /* Joycon (R) Wake Detect */
+ 				TEGRA_GPIO(X, 5) GPIO_ACTIVE_HIGH /* Power Button (Not connected) */
+ 				TEGRA_GPIO(Y, 1) GPIO_ACTIVE_LOW /* Home Button (RCM) */
+ 				TEGRA_GPIO(S, 1) GPIO_ACTIVE_LOW /* Charger IC (BQ24193) Battery Charge Status */

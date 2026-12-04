@@ -1,0 +1,197 @@
+From: phone-bench <phone-bench@localhost>
+Subject: [PATCH] Input: joycon-serdev: expose the Bluetooth pairing
+
+A Joy-Con on the rails talks over UART. Taken off, it reconnects over
+Bluetooth to the host it is paired with, which is the console's own
+controller under its firmware. The Joy-Con keeps that pairing in its
+SPI flash from 0x2000 on, in slots it moves on through when it pairs
+anew. Read the slot in use as hekate does, and expose the host
+address and the link key in sysfs (the key root-only), with a change
+uevent once they are read. Userspace can then give Linux's Bluetooth
+stack the console's address and the key, and the detached Joy-Con
+connects without pairing again, under both systems.
+---
+ drivers/input/joystick/joycon-serdev.c | 128 +++++++++++++++++++++++++++++++++
+ 1 file changed, 128 insertions(+)
+
+diff --git a/drivers/input/joystick/joycon-serdev.c b/drivers/input/joystick/joycon-serdev.c
+index 40e07f76e..eb74c4e08 100644
+--- a/drivers/input/joystick/joycon-serdev.c
++++ b/drivers/input/joystick/joycon-serdev.c
+@@ -141,6 +141,23 @@ static const u16 JC_CAL_USR_RIGHT_DATA_ADDR	= 0x801D;
+ 	(JC_CAL_USR_LEFT_DATA_END - JC_CAL_USR_LEFT_DATA_ADDR + 1)
+ 
+ /* SPI storage addresses of factory calibration data */
++/*
++ * The host a Joy-Con is paired with, in its SPI flash from 0x2000 on (as
++ * hekate reads it): slots of 0x26 bytes, each with 0x95 while in use, the
++ * length 0x22, a checksum, the host's Bluetooth address and the link key,
++ * byte-reversed. When it pairs anew, a Joy-Con retires its slot and writes
++ * the next one, so the slot in use need not be the first.
++ */
++#define JC_PAIRING_ADDR			0x2000
++#define JC_PAIRING_SLOT			0x26
++#define JC_PAIRING_SLOTS		(0x1000 / JC_PAIRING_SLOT)
++#define JC_PAIRING_READ			0x1a
++#define JC_PAIRING_ACTIVE		0x95
++#define JC_PAIRING_LEN			0x22
++#define JC_PAIRING_KEY_LEN		16
++#define JC_PAIRING_CAPS_SWITCH		0x68
++#define JC_PAIRING_CAPS_PC		0x08
++
+ static const u16 JC_CAL_FCT_DATA_LEFT_ADDR	= 0x603d;
+ static const u16 JC_CAL_FCT_DATA_RIGHT_ADDR	= 0x6046;
+ 
+@@ -497,6 +514,11 @@ struct joycon_ctlr {
+ 	char *mac_addr_str;
+ 	bool suspending;
+ 
++	/* The host this Joy-Con is paired with, from its SPI flash */
++	bool pairing_valid;
++	u8 pairing_host[6];
++	u8 pairing_key[JC_PAIRING_KEY_LEN];
++
+ 	/* Lite gamepad */
+ 	bool is_sio;
+ 	struct gpio_desc *sio_home_gpio;
+@@ -959,6 +981,57 @@ static int joycon_request_spi_flash_read(struct joycon_ctlr *ctlr,
+ 	return ret;
+ }
+ 
++/*
++ * The pairing slot in use, if any. Its host is the console's Bluetooth
++ * controller when the Joy-Con was last attached under the console's firmware,
++ * so Linux can take over that pairing for the detached Joy-Con.
++ */
++static int joycon_read_pairing(struct joycon_ctlr *ctlr)
++{
++	struct device *dev = &ctlr->sdev->dev;
++	u8 *slot, sum;
++	int ret, i, n;
++
++	ctlr->pairing_valid = false;
++	for (n = 0; n < JC_PAIRING_SLOTS; n++) {
++		ret = joycon_request_spi_flash_read(ctlr,
++				JC_PAIRING_ADDR + n * JC_PAIRING_SLOT,
++				JC_PAIRING_READ, &slot);
++		if (ret)
++			return ret;
++		/* The slot in use, or past the last one written */
++		if (slot[1] != JC_PAIRING_LEN || slot[0] == JC_PAIRING_ACTIVE)
++			break;
++	}
++	if (n == JC_PAIRING_SLOTS || slot[0] != JC_PAIRING_ACTIVE ||
++	    slot[1] != JC_PAIRING_LEN) {
++		dev_info(dev, "Not paired\n");
++		return -ENOENT;
++	}
++
++	/*
++	 * The checksum also covers the host's capabilities past the bytes
++	 * read: those of the console, or of a PC.
++	 */
++	sum = 0;
++	for (i = 4; i < JC_PAIRING_READ; i++)
++		sum += slot[i];
++	if (((u8)(sum + JC_PAIRING_CAPS_SWITCH) ^ 0x55) != slot[2] &&
++	    ((u8)(sum + JC_PAIRING_CAPS_PC) ^ 0x55) != slot[2]) {
++		dev_warn(dev, "Pairing slot %d fails its checksum\n", n);
++		return -EBADMSG;
++	}
++
++	memcpy(ctlr->pairing_host, &slot[4], sizeof(ctlr->pairing_host));
++	for (i = 0; i < JC_PAIRING_KEY_LEN; i++)
++		ctlr->pairing_key[i] = slot[10 + JC_PAIRING_KEY_LEN - 1 - i];
++	ctlr->pairing_valid = true;
++	dev_info(dev, "Paired (slot %d, %s host)\n", n,
++		 ((u8)(sum + JC_PAIRING_CAPS_SWITCH) ^ 0x55) == slot[2] ?
++		 "console" : "PC");
++	return 0;
++}
++
+ /*
+  * User calibration's presence is denoted with a magic byte preceding it.
+  * returns 0 if magic val is present, 1 if not present, < 0 on error
+@@ -2029,6 +2102,7 @@ static void joycon_disconnect(struct joycon_ctlr *ctlr)
+ 	ctlr->ctlr_removed = true;
+ 	ctlr->ctlr_state = JOYCON_CTLR_STATE_INIT;
+ 	spin_unlock_irqrestore(&ctlr->lock, flags);
++	ctlr->pairing_valid = false;
+ 
+ 	if (ctlr->suspending)
+ 		return;
+@@ -3279,6 +3353,10 @@ static int joycon_post_handshake(struct joycon_ctlr *ctlr)
+ 			dev_warn(dev, "Analog stick positions may be inaccurate\n");
+ 		}
+ 
++		/* A detached Joy-Con works without it: no error */
++		if (!joycon_read_pairing(ctlr))
++			kobject_uevent(&dev->kobj, KOBJ_CHANGE);
++
+ 		/* Enable rumble */
+ 		ret = joycon_enable_rumble(ctlr, true);
+ 		mutex_unlock(&ctlr->output_mutex);
+@@ -3983,6 +4061,55 @@ static const struct of_device_id joycon_serdev_of_match[] = {
+ };
+ MODULE_DEVICE_TABLE(of, joycon_serdev_of_match);
+ 
++/*
++ * The attached Joy-Con and the host it is paired with, for userspace to give
++ * the Bluetooth stack that pairing (the console's address and the link key).
++ * Each reads -ENODATA while no paired Joy-Con is attached.
++ */
++static ssize_t address_show(struct device *dev, struct device_attribute *attr,
++			    char *buf)
++{
++	struct joycon_ctlr *ctlr = dev_get_drvdata(dev);
++
++	if (!ctlr->pairing_valid)
++		return -ENODATA;
++	return sysfs_emit(buf, "%s\n", ctlr->mac_addr_str);
++}
++static DEVICE_ATTR_RO(address);
++
++static ssize_t pairing_host_show(struct device *dev,
++				 struct device_attribute *attr, char *buf)
++{
++	struct joycon_ctlr *ctlr = dev_get_drvdata(dev);
++	const u8 *a = ctlr->pairing_host;
++
++	if (!ctlr->pairing_valid)
++		return -ENODATA;
++	return sysfs_emit(buf, "%02X:%02X:%02X:%02X:%02X:%02X\n",
++			  a[0], a[1], a[2], a[3], a[4], a[5]);
++}
++static DEVICE_ATTR_RO(pairing_host);
++
++static ssize_t pairing_key_show(struct device *dev,
++				struct device_attribute *attr, char *buf)
++{
++	struct joycon_ctlr *ctlr = dev_get_drvdata(dev);
++
++	if (!ctlr->pairing_valid)
++		return -ENODATA;
++	return sysfs_emit(buf, "%*phN\n", JC_PAIRING_KEY_LEN,
++			  ctlr->pairing_key);
++}
++static DEVICE_ATTR(pairing_key, 0400, pairing_key_show, NULL);
++
++static struct attribute *joycon_attrs[] = {
++	&dev_attr_address.attr,
++	&dev_attr_pairing_host.attr,
++	&dev_attr_pairing_key.attr,
++	NULL,
++};
++ATTRIBUTE_GROUPS(joycon);
++
+ static DEFINE_SIMPLE_DEV_PM_OPS(joycon_serdev_pm_ops, joycon_serdev_suspend,
+ 				joycon_serdev_resume);
+ 
+@@ -3993,6 +4120,7 @@ static struct serdev_device_driver joycon_serdev_driver = {
+ 		.name = "joycon_serdev",
+ 		.of_match_table = joycon_serdev_of_match,
+ 		.pm = pm_sleep_ptr(&joycon_serdev_pm_ops),
++		.dev_groups = joycon_groups,
+ 	},
+ };
+ module_serdev_device_driver(joycon_serdev_driver);

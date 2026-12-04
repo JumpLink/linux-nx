@@ -1,0 +1,109 @@
+From: phone-bench <phone-bench@localhost>
+Subject: [PATCH] drm/tegra: match output heads after all clients init
+
+host1x initializes its clients in probe order. On the Nintendo Switch
+(Tegra210) the display controller that feeds DSI (dc@54200000) probes
+last, so when the DSI output looks up the heads that list it in
+nvidia,outputs, only the second controller has a CRTC. The output then
+warns "missing output definition for heads in DT" and falls back to any
+CRTC, fbdev picks the second controller, and the DSI link hekate left
+running keeps scanning out the bootloader's frame: the panel holds a
+still while KMS page-flips at 60 Hz on a controller nothing is
+connected to.
+
+Match the heads again once all clients are initialized, and warn only if
+none is found then.
+
+---
+diff --git a/drivers/gpu/drm/tegra/drm.c b/drivers/gpu/drm/tegra/drm.c
+index f54f81cd3..470ff4064 100644
+--- a/drivers/gpu/drm/tegra/drm.c
++++ b/drivers/gpu/drm/tegra/drm.c
+@@ -1277,6 +1277,8 @@ static int host1x_drm_probe(struct host1x_device *dev)
+ 	if (err < 0)
+ 		goto poll;
+ 
++	tegra_output_update_possible_crtcs(drm);
++
+ 	/*
+ 	 * Now that all display controller have been initialized, the maximum
+ 	 * supported resolution is known and the bitmask for horizontal and
+diff --git a/drivers/gpu/drm/tegra/drm.h b/drivers/gpu/drm/tegra/drm.h
+index da7f43e85..7e3e1ebb3 100644
+--- a/drivers/gpu/drm/tegra/drm.h
++++ b/drivers/gpu/drm/tegra/drm.h
+@@ -157,6 +157,8 @@ struct tegra_output {
+ 
+ 	void (*end_handoff)(struct tegra_output *output);
+ 
++	bool crtcs_from_dt;
++
+ 	struct drm_encoder encoder;
+ 	struct drm_connector connector;
+ };
+@@ -178,6 +180,7 @@ int tegra_output_init(struct drm_device *drm, struct tegra_output *output);
+ void tegra_output_exit(struct tegra_output *output);
+ void tegra_output_find_possible_crtcs(struct tegra_output *output,
+ 				      struct drm_device *drm);
++void tegra_output_update_possible_crtcs(struct drm_device *drm);
+ int tegra_output_suspend(struct tegra_output *output);
+ int tegra_output_resume(struct tegra_output *output);
+ 
+diff --git a/drivers/gpu/drm/tegra/output.c b/drivers/gpu/drm/tegra/output.c
+index bdc5b127e..8e5f5d097 100644
+--- a/drivers/gpu/drm/tegra/output.c
++++ b/drivers/gpu/drm/tegra/output.c
+@@ -396,8 +396,8 @@ void tegra_output_exit(struct tegra_output *output)
+ 	}
+ }
+ 
+-void tegra_output_find_possible_crtcs(struct tegra_output *output,
+-				      struct drm_device *drm)
++static void tegra_output_match_crtcs(struct tegra_output *output,
++				     struct drm_device *drm, bool final)
+ {
+ 	struct device *dev = output->dev;
+ 	struct drm_crtc *crtc;
+@@ -411,13 +411,41 @@ void tegra_output_find_possible_crtcs(struct tegra_output *output,
+ 	}
+ 
+ 	if (mask == 0) {
+-		dev_warn(dev, "missing output definition for heads in DT\n");
++		if (final)
++			dev_warn(dev, "missing output definition for heads in DT\n");
++
+ 		mask = 0x3;
+ 	}
+ 
+ 	output->encoder.possible_crtcs = mask;
+ }
+ 
++void tegra_output_find_possible_crtcs(struct tegra_output *output,
++				      struct drm_device *drm)
++{
++	output->crtcs_from_dt = true;
++	tegra_output_match_crtcs(output, drm, false);
++}
++
++/*
++ * host1x initializes its clients in probe order, so a display controller
++ * that probed after an output has no CRTC yet when the output looks up its
++ * heads. Match again once every client is initialized; otherwise the output
++ * falls back to any CRTC and may be driven by a controller that does not
++ * feed it.
++ */
++void tegra_output_update_possible_crtcs(struct drm_device *drm)
++{
++	struct drm_encoder *encoder;
++
++	drm_for_each_encoder(encoder, drm) {
++		struct tegra_output *output = encoder_to_output(encoder);
++
++		if (output->crtcs_from_dt)
++			tegra_output_match_crtcs(output, drm, true);
++	}
++}
++
+ int tegra_output_suspend(struct tegra_output *output)
+ {
+ 	if (output->hpd_irq)

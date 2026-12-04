@@ -1,0 +1,22 @@
+From: phone-bench <phone-bench@localhost>
+Subject: [PATCH] arm64: nintendo_switch_defconfig: enable hid-nintendo
+
+Detached Joy-Cons connect over Bluetooth HID, which hid-nintendo
+drives. With it rumble and the player LEDs work as on the rails.
+---
+ arch/arm64/configs/nintendo_switch_defconfig | 2 ++
+ 1 file changed, 2 insertions(+)
+
+diff --git a/arch/arm64/configs/nintendo_switch_defconfig b/arch/arm64/configs/nintendo_switch_defconfig
+index f824c5e62..4035989f0 100644
+--- a/arch/arm64/configs/nintendo_switch_defconfig
++++ b/arch/arm64/configs/nintendo_switch_defconfig
+@@ -551,6 +551,8 @@ CONFIG_HID_REDRAGON=y
+ CONFIG_HID_MICROSOFT=y
+ CONFIG_HID_MONTEREY=y
+ CONFIG_HID_MULTITOUCH=y
++CONFIG_HID_NINTENDO=y
++CONFIG_NINTENDO_FF=y
+ CONFIG_HID_NTRIG=y
+ CONFIG_HID_ORTEK=y
+ CONFIG_HID_PANTHERLORD=y

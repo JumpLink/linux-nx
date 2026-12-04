@@ -1,0 +1,37 @@
+From: phone-bench <phone-bench@localhost>
+Subject: [PATCH] clk: tegra: tegra210-emc: switch the source when only the index changes
+
+tegra210_clk_emc_set_rate() keeps the current parent whenever its rate
+equals the parent rate of the new table entry, and then writes the old
+source index into the new CLK_SOURCE_EMC value. On the Nintendo Switch
+the bootloader table has 408 MHz on PLLP_UD (0xe0188000) and 204 MHz on
+PLLP with divider 2 (0x40188002). Both parents run at 408 MHz, so the
+step 408 -> 204 MHz programs PLLP_UD with divider 2, a combination the
+table never asks for, and the whole SoC hangs. Going up from
+204 MHz keeps PLLP with divider 0, which is valid, so only the step
+down failed. ACTMON devfreq asks for 204 MHz whenever the system idles,
+which turned every boot with it into a freeze.
+
+Take the table's source whenever the index differs, not only when the
+parent rate differs.
+
+---
+diff --git a/drivers/clk/tegra/clk-tegra210-emc.c b/drivers/clk/tegra/clk-tegra210-emc.c
+index 2e559d95d..92b353684 100644
+--- a/drivers/clk/tegra/clk-tegra210-emc.c
++++ b/drivers/clk/tegra/clk-tegra210-emc.c
+@@ -155,8 +155,12 @@ static int tegra210_clk_emc_set_rate(struct clk_hw *hw, unsigned long rate,
+ 	old = clk_hw_get_parent_by_index(hw, old_idx);
+ 	new = clk_hw_get_parent_by_index(hw, new_idx);
+ 
+-	/* if the rate has changed... */
+-	if (config->parent_rate != clk_hw_get_rate(old)) {
++	/*
++	 * If the source or its rate has changed... A rate match alone is not
++	 * enough: PLLP and PLLP_UD both run at 408 MHz, and the 204 MHz entry
++	 * needs PLLP with a divider, not PLLP_UD.
++	 */
++	if (new_idx != old_idx || config->parent_rate != clk_hw_get_rate(old)) {
+ 		/* ... but the clock source remains the same ... */
+ 		if (new_idx == old_idx) {
+ 			/* ... switch to the alternative clock source. */

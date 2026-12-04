@@ -1,0 +1,28 @@
+diff --git a/drivers/soc/tegra/r2p-tegra.c b/drivers/soc/tegra/r2p-tegra.c
+index 63c2654a6..59f5f9b49 100644
+--- a/drivers/soc/tegra/r2p-tegra.c
++++ b/drivers/soc/tegra/r2p-tegra.c
+@@ -319,15 +319,17 @@ static ssize_t entry_id_store(struct device *dev,
+ 		struct device_attribute *attr, const char *buf, size_t count)
+ {
+ 	struct tegra_r2p_data *state = dev_get_drvdata(&r2p_device->dev);
++	size_t len = count;
+ 
+-	if (count > sizeof(state->entry_id) - 1)
+-		return -EINVAL;
++	/* Strip the newline first: "echo ID" must accept the longest ID. */
++	if (len && buf[len - 1] == '\n')
++		len--;
+ 
+-	strscpy(state->entry_id, buf, sizeof(state->entry_id));
++	if (len > sizeof(state->entry_id) - 1)
++		return -EINVAL;
+ 
+-	/* Strip newline if it exists */
+-	if (state->entry_id[count - 1] == '\n')
+-		state->entry_id[count - 1] = 0;
++	memcpy(state->entry_id, buf, len);
++	state->entry_id[len] = 0;
+ 
+ 	return count;
+ }
