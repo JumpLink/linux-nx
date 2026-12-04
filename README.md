@@ -36,7 +36,7 @@ Needs git, make, clang 18 with ld.lld, and the usual kernel build tools. On an x
 
 | | |
 |---|---|
-| 0001–0004 | watchdog, `r2p` and PMC fixes for the reboot to the hekate menu; EMC clock source |
+| 0001–0004 | Tegra210 watchdog timer binding; `r2p` and PMC fixes (reboot into the bootloader, RCM armed); EMC clock source switch |
 | 0005–0009 | DSI and display controller bring-up on the 6.2" panel |
 | 0010–0011 | GM20B PMU: log the falcon on halt; pass the PMU clock rate |
 | 0012 | Joy-Con detect lines left free for the serdev driver |
